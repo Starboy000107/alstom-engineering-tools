@@ -3184,11 +3184,15 @@ def ensure_register_numeric_columns(
     register: pd.DataFrame,
 ) -> pd.DataFrame:
     """
-    Ensure engineering chainage / abscissa columns are numeric.
+    Force numeric engineering columns to standard NumPy float64 columns.
 
-    This is required because Streamlit/Pandas may preserve initially blank
-    columns as Arrow string dtype. Numeric values cannot later be assigned
-    into Arrow string columns.
+    This intentionally removes and reinserts each column rather than relying
+    on Pandas to cast an existing Arrow-backed string column in place.
+
+    Streamlit/Pandas may otherwise preserve an Arrow string dtype and reject
+    later assignments such as 0.0 with:
+
+        Invalid value '0.0' for dtype 'str'
     """
     output = register.copy()
 
@@ -3203,19 +3207,49 @@ def ensure_register_numeric_columns(
     ]
 
     for column in numeric_columns:
-        if column not in output.columns:
-            output[column] = pd.Series(
-                pd.NA,
-                index=output.index,
-                dtype="Float64",
-            )
+        # Preserve the existing column position in the register.
+        if column in output.columns:
+            position = output.columns.get_loc(column)
+            existing_values = output[column].tolist()
         else:
-            output[column] = (
-                pd.to_numeric(
-                    output[column],
-                    errors="coerce",
-                )
-                .astype("Float64")
+            position = len(output.columns)
+            existing_values = [None] * len(output)
+
+        # Convert every existing value explicitly to float or NaN.
+        numeric_values: List[float] = []
+
+        for value in existing_values:
+            numeric_value = to_float(value)
+
+            if numeric_value is None:
+                numeric_values.append(float("nan"))
+            else:
+                numeric_values.append(float(numeric_value))
+
+        # Create a normal float64 Series, not a Pandas Arrow / String series.
+        numeric_series = pd.Series(
+            numeric_values,
+            index=output.index,
+            name=column,
+            dtype="float64",
+        )
+
+        # Critical: remove the old Arrow string column completely.
+        if column in output.columns:
+            output = output.drop(columns=[column])
+
+        # Reinsert a genuine float64 column at its original position.
+        output.insert(
+            loc=position,
+            column=column,
+            value=numeric_series,
+        )
+        
+    for column in numeric_columns:
+        if not pd.api.types.is_numeric_dtype(output[column]):
+            raise TypeError(
+                f"Register column '{column}' could not be converted "
+                f"to a numeric dtype. Actual dtype: {output[column].dtype}"
             )
 
     return output
@@ -3256,9 +3290,9 @@ def enrich_register_execution_plan(
         participating_abscissa = to_float(row.get("abscissa_m"))
 
         output.at[index, "participating_abscissa_m"] = (
-            participating_abscissa
+            float(participating_abscissa)
             if participating_abscissa is not None
-            else pd.NA
+            else float("nan")
         )
 
         output.at[index, "planning_source"] = (
@@ -3387,9 +3421,9 @@ def enrich_register_execution_plan(
             )
 
             output.at[index, "anticipated_abscissa_m"] = (
-                anticipated_abscissa
+                float(anticipated_abscissa)
                 if anticipated_abscissa is not None
-                else pd.NA
+                else float("nan")
             )
             
         # -------------------------------------------------------------
