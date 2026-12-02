@@ -3180,6 +3180,47 @@ def find_first_singularity_in_subsections(
     return candidates.iloc[0]
 
 
+def ensure_register_numeric_columns(
+    register: pd.DataFrame,
+) -> pd.DataFrame:
+    """
+    Ensure engineering chainage / abscissa columns are numeric.
+
+    This is required because Streamlit/Pandas may preserve initially blank
+    columns as Arrow string dtype. Numeric values cannot later be assigned
+    into Arrow string columns.
+    """
+    output = register.copy()
+
+    numeric_columns = [
+        "abscissa_m",
+        "absolute_abscissa_m",
+        "subsection_start_abscissa_m",
+        "inter_singularity_m",
+        "participating_abscissa_m",
+        "anticipated_abscissa_m",
+        "tsr_value_kph",
+    ]
+
+    for column in numeric_columns:
+        if column not in output.columns:
+            output[column] = pd.Series(
+                pd.NA,
+                index=output.index,
+                dtype="Float64",
+            )
+        else:
+            output[column] = (
+                pd.to_numeric(
+                    output[column],
+                    errors="coerce",
+                )
+                .astype("Float64")
+            )
+
+    return output
+
+
 def enrich_register_execution_plan(
     register: pd.DataFrame,
     singularities: pd.DataFrame,
@@ -3195,7 +3236,7 @@ def enrich_register_execution_plan(
     If several anticipated routes exist, all candidates are retained and
     the record remains subject to engineering review.
     """
-    output = register.copy()
+    output = ensure_register_numeric_columns(register)
 
     if output.empty:
         return output
@@ -3212,7 +3253,13 @@ def enrich_register_execution_plan(
         # -------------------------------------------------------------
         output.at[index, "participating_subsections"] = subsection
         output.at[index, "participating_variant"] = associated_variant
-        output.at[index, "participating_abscissa_m"] = row.get("abscissa_m")
+        participating_abscissa = to_float(row.get("abscissa_m"))
+
+        output.at[index, "participating_abscissa_m"] = (
+            participating_abscissa
+            if participating_abscissa is not None
+            else pd.NA
+        )
 
         output.at[index, "planning_source"] = (
             "Singularity Schedule + Variant Composition + "
@@ -3333,10 +3380,16 @@ def enrich_register_execution_plan(
         )
 
         if anticipated_singularity is not None:
-            output.at[index, "anticipated_abscissa_m"] = (
+            anticipated_abscissa = to_float(
                 anticipated_singularity.get(
                     "calculated_local_abscissa_m"
                 )
+            )
+
+            output.at[index, "anticipated_abscissa_m"] = (
+                anticipated_abscissa
+                if anticipated_abscissa is not None
+                else pd.NA
             )
             
         # -------------------------------------------------------------
@@ -3530,18 +3583,18 @@ def extract_test_register_from_pdf(
                         "return_channel_number": extract_return_channel_number(context),
                         "change_of_end_reference": extract_change_of_end_reference(context),
                         "shunt_route_name": "",
-                        "tsr_value_kph": "",
+                        "tsr_value_kph": None,
                         
                         "participating_variant_rank": "",
                         "participating_variant_number": "",
                         "participating_variant_hex": "",
-                        "participating_abscissa_m": "",
+                        "participating_abscissa_m": None,
                         "participating_branch": "",
 
                         "anticipated_variant_rank": "",
                         "anticipated_variant_number": "",
                         "anticipated_variant_hex": "",
-                        "anticipated_abscissa_m": "",
+                        "anticipated_abscissa_m": None,
                         "anticipated_branch": "",
 
                         "planning_source": (
