@@ -2208,120 +2208,481 @@ def extract_variant_composition_table(pages: List[str]) -> pd.DataFrame:
 
     return dataframe[VARIANT_COMPOSITION_COLUMNS]
 
+def subsection_sort_key(value: Any) -> Tuple[int, int, int, str]:
+    """
+    Sort sub-sections naturally:
+
+        09-01-0
+        09-01-1
+        09-01-2
+        09-02-0
+    """
+    subsection = safe_text(value)
+
+    match = re.fullmatch(
+        r"(\d{1,2})-(\d{1,2})-(\d{1,2})",
+        subsection,
+    )
+
+    if not match:
+        return (999, 999, 999, subsection)
+
+    return (
+        int(match.group(1)),
+        int(match.group(2)),
+        int(match.group(3)),
+        subsection,
+    )
+
+
+def format_log_value(value: Any, decimals: int = 3) -> str:
+    """Format values safely for readable TXT audit logs."""
+    if value is None:
+        return ""
+
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+
+    if isinstance(value, float):
+        return f"{value:.{decimals}f}"
+
+    return safe_text(value)
+
+
+def shorten_log_text(value: Any, max_length: int = 220) -> str:
+    """
+    Keep the organised log readable.
+
+    Full source evidence remains available in:
+    - Full Marker-PDF Extraction Log
+    - Singularities CSV
+    - Excel export
+    """
+    text = normalise_spaces(value)
+
+    if len(text) <= max_length:
+        return text
+
+    return text[:max_length - 3].rstrip() + "..."
+
+
+def subsection_is_in_branch_list(
+    branch_list: Any,
+    subsection: str,
+) -> bool:
+    """
+    Check whether a branch list contains a particular sub-section.
+
+    Example:
+        subsection = 09-01-1
+        branch list = 09-01-0-0, 09-01-1-0, 09-01-2-0
+    """
+    target_prefix = f"{safe_text(subsection)}-"
+
+    return any(
+        safe_text(branch).strip().startswith(target_prefix)
+        for branch in safe_text(branch_list).split(",")
+    )
+
+
+def get_all_detected_subsections(
+    singularities: pd.DataFrame,
+    variant_composition: pd.DataFrame,
+    transmission_calculations: pd.DataFrame,
+) -> List[str]:
+    """
+    Build one ordered list of every detected sub-section from:
+    - Singularity schedules
+    - Variant composition
+    - Route and anticipated branch lists
+    """
+    subsections: List[str] = []
+
+    def add_subsection(value: Any) -> None:
+        subsection = safe_text(value)
+
+        if subsection and subsection not in subsections:
+            subsections.append(subsection)
+
+    if not singularities.empty and "subsection" in singularities.columns:
+        for subsection in singularities["subsection"]:
+            add_subsection(subsection)
+
+    if (
+        not variant_composition.empty
+        and "subsection" in variant_composition.columns
+    ):
+        for subsection in variant_composition["subsection"]:
+            add_subsection(subsection)
+
+    if not transmission_calculations.empty:
+        for branch_column in [
+            "route_branches",
+            "anticipated_branches",
+        ]:
+            if branch_column not in transmission_calculations.columns:
+                continue
+
+            for branch_list in transmission_calculations[branch_column]:
+                for branch in safe_text(branch_list).split(","):
+                    parts = safe_text(branch).strip().split("-")
+
+                    if len(parts) == 4:
+                        add_subsection("-".join(parts[:3]))
+
+    return sorted(subsections, key=subsection_sort_key)
+
 
 def create_organised_source_log(
     singularities: pd.DataFrame,
     variant_composition: pd.DataFrame,
     transmission_calculations: pd.DataFrame,
 ) -> str:
+    """
+    Create a readable audit log grouped by sub-section.
+
+    The previous implementation printed one large dataframe for the complete
+    project. This implementation groups all source data under headings such as:
+
+        SUB-SECTION: 09-01-0
+        SUB-SECTION: 09-01-1
+        SUB-SECTION: 09-01-2
+
+    This is intended for engineering review and source verification.
+    """
+    separator = "=" * 120
+    minor_separator = "-" * 120
+
     lines = [
-        "=" * 120,
+        separator,
         "ORGANISED SUBDIVISION / VARIANT COMPOSITION EXTRACTION LOG",
-        "=" * 120,
+        separator,
+        "",
+        "VIEW FORMAT: GROUPED BY SUB-SECTION",
+        "Each sub-section contains its extracted singularities, Variant "
+        "Composition records and related Transmission / Anticipation routes.",
         "",
         "LOCAL ABSCISSA CALCULATION",
         "Local Abscissa = Absolute Singularity K.P. - Sub-section Start K.P.",
         "",
-        "=" * 120,
-        "TABLE 1 - SINGULARITIES",
-        "=" * 120,
+        "Important: OCR / Marker-PDF extraction remains subject to engineering review.",
+        "Use the PDF page, row number and source evidence for verification.",
+        "",
     ]
 
-    if singularities.empty:
-        lines.append("[No singularity rows extracted]")
-    else:
-        display_columns = [
-            "pdf_page",
-            "subsection",
-            "route",
-            "row_number",
-            "absolute_abscissa_m",
-            "subsection_start_abscissa_m",
-            "calculated_local_abscissa_m",
-            "singularity_code",
-            "singularity_name",
-            "associated_variant",
-        ]
+    all_subsections = get_all_detected_subsections(
+        singularities=singularities,
+        variant_composition=variant_composition,
+        transmission_calculations=transmission_calculations,
+    )
 
-        lines.append(
-            singularities[display_columns].to_string(
-                index=False,
-                max_colwidth=80,
-            )
+    if not all_subsections:
+        lines.extend(
+            [
+                separator,
+                "NO SUB-SECTIONS DETECTED",
+                separator,
+                "",
+                "[No singularity, variant composition, or transmission records were extracted.]",
+            ]
         )
+        return "\n".join(lines)
+
+    for subsection in all_subsections:
+        lines.extend(
+            [
+                "",
+                separator,
+                f"SUB-SECTION: {subsection}",
+                separator,
+            ]
+        )
+
+        # ---------------------------------------------------------------------
+        # 1. SINGULARITIES FOR THIS SUB-SECTION
+        # ---------------------------------------------------------------------
+        subsection_singularities = pd.DataFrame()
+
+        if not singularities.empty and "subsection" in singularities.columns:
+            subsection_singularities = singularities[
+                singularities["subsection"].astype(str).eq(subsection)
+            ].copy()
+
+        lines.extend(
+            [
+                "",
+                "1. SINGULARITIES",
+                minor_separator,
+            ]
+        )
+
+        if subsection_singularities.empty:
+            lines.append("[No singularity schedule records extracted for this sub-section.]")
+        else:
+            subsection_singularities = subsection_singularities.sort_values(
+                by=[
+                    "pdf_page",
+                    "absolute_abscissa_m",
+                    "row_number",
+                ],
+                na_position="last",
+            )
+
+            for _, row in subsection_singularities.iterrows():
+                lines.extend(
+                    [
+                        (
+                            f"Page {format_log_value(row.get('pdf_page'))} | "
+                            f"Row {format_log_value(row.get('row_number'))} | "
+                            f"Code {format_log_value(row.get('singularity_code'))}"
+                        ),
+                        (
+                            f"  Absolute K.P.: "
+                            f"{format_log_value(row.get('absolute_abscissa_m'))} m | "
+                            f"Sub-section Start: "
+                            f"{format_log_value(row.get('subsection_start_abscissa_m'))} m | "
+                            f"Local Abscissa: "
+                            f"{format_log_value(row.get('calculated_local_abscissa_m'))} m"
+                        ),
+                        (
+                            f"  Inter-singularity: "
+                            f"{format_log_value(row.get('inter_singularity_m'))} m"
+                        ),
+                        (
+                            f"  Event: "
+                            f"{shorten_log_text(row.get('singularity_name'), 280)}"
+                        ),
+                    ]
+                )
+
+                associated_variant = shorten_log_text(
+                    row.get("associated_variant"),
+                    280,
+                )
+
+                if associated_variant:
+                    lines.append(
+                        f"  Associated Variant: {associated_variant}"
+                    )
+
+                calculation_log = shorten_log_text(
+                    row.get("calculation_log"),
+                    280,
+                )
+
+                if calculation_log:
+                    lines.append(f"  Calculation: {calculation_log}")
+
+                lines.append("")
+
+        # ---------------------------------------------------------------------
+        # 2. VARIANT COMPOSITION FOR THIS SUB-SECTION
+        # ---------------------------------------------------------------------
+        subsection_variants = pd.DataFrame()
+
+        if (
+            not variant_composition.empty
+            and "subsection" in variant_composition.columns
+        ):
+            subsection_variants = variant_composition[
+                variant_composition["subsection"].astype(str).eq(subsection)
+            ].copy()
+
+        lines.extend(
+            [
+                "",
+                "2. VARIANT COMPOSITION",
+                minor_separator,
+            ]
+        )
+
+        if subsection_variants.empty:
+            lines.append("[No Variant Composition records extracted for this sub-section.]")
+        else:
+            subsection_variants["_rank_sort"] = pd.to_numeric(
+                subsection_variants["rank"],
+                errors="coerce",
+            )
+
+            subsection_variants = subsection_variants.sort_values(
+                by=["pdf_page", "_rank_sort"],
+                na_position="last",
+            )
+
+            for _, row in subsection_variants.iterrows():
+                lines.append(
+                    (
+                        f"Page {format_log_value(row.get('pdf_page'))} | "
+                        f"Rank: {format_log_value(row.get('rank')) or 'Not detected'}"
+                    )
+                )
+
+                route = safe_text(row.get("route"))
+
+                if route:
+                    lines.append(f"  Route: {route}")
+
+                all_variants = shorten_log_text(
+                    row.get("all_variants"),
+                    350,
+                )
+
+                if all_variants:
+                    lines.append(f"  Variant(s): {all_variants}")
+
+                participating_rank = safe_text(
+                    row.get("participating_rank")
+                )
+                participating_variants = shorten_log_text(
+                    row.get("participating_variants"),
+                    280,
+                )
+
+                if participating_rank or participating_variants:
+                    lines.append(
+                        "  Participating: "
+                        f"Rank {participating_rank or 'Not detected'} | "
+                        f"{participating_variants or 'Variant not detected'}"
+                    )
+
+                anticipated_rank = safe_text(row.get("anticipated_rank"))
+                anticipated_variants = shorten_log_text(
+                    row.get("anticipated_variants"),
+                    280,
+                )
+
+                if anticipated_rank or anticipated_variants:
+                    lines.append(
+                        "  Anticipated: "
+                        f"Rank {anticipated_rank or 'Not detected'} | "
+                        f"{anticipated_variants or 'Variant not detected'}"
+                    )
+
+                lines.append("")
+
+        # ---------------------------------------------------------------------
+        # 3. ROUTE / ANTICIPATION RECORDS RELATED TO THIS SUB-SECTION
+        # ---------------------------------------------------------------------
+        related_routes = pd.DataFrame()
+
+        if not transmission_calculations.empty:
+            related_routes = transmission_calculations[
+                transmission_calculations.apply(
+                    lambda route_row: (
+                        subsection_is_in_branch_list(
+                            route_row.get("route_branches", ""),
+                            subsection,
+                        )
+                        or subsection_is_in_branch_list(
+                            route_row.get("anticipated_branches", ""),
+                            subsection,
+                        )
+                    ),
+                    axis=1,
+                )
+            ].copy()
+
+        lines.extend(
+            [
+                "",
+                "3. RELATED TRANSMISSION / ANTICIPATION ROUTES",
+                minor_separator,
+            ]
+        )
+
+        if related_routes.empty:
+            lines.append("[No Appendix J transmission route references this sub-section.]")
+        else:
+            related_routes = related_routes.sort_values(
+                by=[
+                    "pdf_page",
+                    "route_number",
+                ],
+                na_position="last",
+            )
+
+            for _, row in related_routes.iterrows():
+                lines.extend(
+                    [
+                        (
+                            f"Page {format_log_value(row.get('pdf_page'))} | "
+                            f"Sector {format_log_value(row.get('sector'))} | "
+                            f"Section {format_log_value(row.get('section'))} | "
+                            f"Route {format_log_value(row.get('route_number'))} - "
+                            f"{format_log_value(row.get('route_name'))} | "
+                            f"Direction: {format_log_value(row.get('direction'))}"
+                        ),
+                        (
+                            f"  Route Branches: "
+                            f"{shorten_log_text(row.get('route_branches'), 500)}"
+                        ),
+                        (
+                            f"  Anticipated Branches: "
+                            f"{shorten_log_text(row.get('anticipated_branches'), 500)}"
+                        ),
+                        (
+                            f"  Entry Speed: "
+                            f"{format_log_value(row.get('entry_speed_kph'))} kph | "
+                            f"Initialisation Distance: "
+                            f"{format_log_value(row.get('initialisation_distance_m'))} m | "
+                            f"Transmission Time: "
+                            f"{format_log_value(row.get('transmission_time_s'))} s"
+                        ),
+                        (
+                            f"  Current Computed Distance - Invariant: "
+                            f"{format_log_value(row.get('current_computed_invariant_m'))} m | "
+                            f"Variant: "
+                            f"{format_log_value(row.get('current_computed_variant_m'))} m"
+                        ),
+                        "",
+                    ]
+                )
+
+    # -------------------------------------------------------------------------
+    # Records which could not be assigned to a sub-section.
+    # -------------------------------------------------------------------------
+    unassigned_singularities = pd.DataFrame()
+
+    if not singularities.empty and "subsection" in singularities.columns:
+        unassigned_singularities = singularities[
+            singularities["subsection"].fillna("").astype(str).str.strip().eq("")
+        ].copy()
+
+    if not unassigned_singularities.empty:
+        lines.extend(
+            [
+                "",
+                separator,
+                "UNASSIGNED SINGULARITY RECORDS",
+                separator,
+                "",
+                "These records did not contain a reliable explicit Sub Section reference.",
+                "They require engineering review against the original PDF.",
+                "",
+            ]
+        )
+
+        for _, row in unassigned_singularities.iterrows():
+            lines.append(
+                (
+                    f"Page {format_log_value(row.get('pdf_page'))} | "
+                    f"Row {format_log_value(row.get('row_number'))} | "
+                    f"K.P. {format_log_value(row.get('absolute_abscissa_m'))} m | "
+                    f"{shorten_log_text(row.get('singularity_name'), 300)}"
+                )
+            )
 
     lines.extend(
         [
             "",
-            "=" * 120,
-            "TABLE 2 - VARIANT COMPOSITION",
-            "=" * 120,
+            separator,
+            "END OF ORGANISED SUB-SECTION LOG",
+            separator,
         ]
     )
-
-    if variant_composition.empty:
-        lines.append("[No Variant Composition rows extracted]")
-    else:
-        display_columns = [
-            "pdf_page",
-            "subsection",
-            "route",
-            "rank",
-            "participating_rank",
-            "anticipated_rank",
-            "participating_variants",
-            "anticipated_variants",
-            "all_variants",
-        ]
-
-        lines.append(
-            variant_composition[display_columns].to_string(
-                index=False,
-                max_colwidth=80,
-            )
-        )
-
-    lines.extend(
-        [
-            "",
-            "=" * 120,
-            "TABLE 3 - TRANSMISSION / ANTICIPATION CALCULATIONS",
-            "=" * 120,
-        ]
-    )
-
-    if transmission_calculations.empty:
-        lines.append("[No transmission calculation records extracted]")
-    else:
-        display_columns = [
-            "pdf_page",
-            "sector",
-            "section",
-            "route_number",
-            "route_name",
-            "direction",
-            "route_branches",
-            "anticipated_branches",
-            "entry_speed_kph",
-            "initialisation_distance_m",
-            "message_elements",
-            "transmission_time_s",
-            "current_computed_invariant_m",
-            "current_computed_variant_m",
-        ]
-
-        available_columns = [
-            column
-            for column in display_columns
-            if column in transmission_calculations.columns
-        ]
-
-        lines.append(
-            transmission_calculations[available_columns].to_string(
-                index=False,
-                max_colwidth=100,
-            )
-        )
 
     return "\n".join(lines)
 
