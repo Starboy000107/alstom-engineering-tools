@@ -356,6 +356,15 @@ REGISTER_COLUMNS = [
     "planning_confidence",
     "planning_review_status",
 
+    # Test identification and engineer selection.
+    "test_identification_source",
+    "selected_for_generation",
+
+    # Source completeness / engineering release control.
+    "data_completeness_status",
+    "missing_source_documents",
+    "generation_eligibility",
+
     # Test-specific pre-fill fields.
     "track_circuit",
     "signal_reference",
@@ -442,6 +451,38 @@ TRANSMISSION_CALCULATION_COLUMNS = [
     "comments",
     "source_evidence",
 ]
+
+INVARIANT_MAPPING_COLUMNS = [
+    "pdf_page",
+    "loop_reference",
+    "direction",
+    "sector",
+    "section",
+    "subsection",
+    "variant_number_decimal",
+    "variant_number_hex",
+    "element_count",
+    "tsr_nr_count",
+    "branch_length_m",
+    "source_evidence",
+]
+
+RB_TEST_ID = "ATC-TNC-TRA-TDC01"
+RB_TEST_NAME = "RB Test"
+
+RB_TEST_COLUMNS = [
+    "pdf_page",
+    "subsection",
+    "element",
+    "description",
+    "absolute_chainage_m",
+    "local_abscissa_m",
+    "acceptance_criteria",
+    "beacon_code_reference",
+    "remarks",
+    "source_evidence",
+]
+
 # =============================================================================
 # MARKER-PDF CONFIGURATION
 # =============================================================================
@@ -492,17 +533,50 @@ def get_file_hash(data: bytes) -> str:
 
 
 def to_float(value: Any) -> Optional[float]:
+    """
+    Convert OCR / engineering numeric text to float.
+
+    Supported examples:
+        1,177.5 -> 1177.5
+        46,5    -> 46.5
+        40,0    -> 40.0
+        -3,125  -> -3.125
+        1,962,0 -> 1962.0
+        1177    -> 1177.0
+    """
     text = safe_text(value)
 
     if not text:
         return None
 
     text = (
-        text.replace(",", "")
-        .replace("m", "")
+        text.replace("m", "")
         .replace("M", "")
+        .replace(" ", "")
         .strip()
     )
+
+    # Standard English thousands + decimal:
+    # 1,177.5 -> 1177.5
+    if "." in text:
+        text = text.replace(",", "")
+
+    # OCR form with more than one comma:
+    # 1,962,0 -> 1962.0
+    elif re.fullmatch(r"-?\d{1,3}(?:,\d{3})+,\d+", text):
+        parts = text.split(",")
+        text = "".join(parts[:-1]) + "." + parts[-1]
+
+    # Decimal-comma only for one/two decimal places:
+    # 46,5 -> 46.5
+    # 40,0 -> 40.0
+    elif re.fullmatch(r"-?\d+,\d{1,2}", text):
+        text = text.replace(",", ".")
+
+    # Thousands separator with no decimal:
+    # 1,177 -> 1177
+    else:
+        text = text.replace(",", "")
 
     try:
         return float(text)
@@ -531,6 +605,280 @@ def normalise_subsection(value: str) -> str:
     sector, section, subsection = match.groups()
 
     return f"{int(sector):02d}-{int(section):02d}-{int(subsection)}"
+
+def classify_rb_element(
+    singularity_name: Any,
+    singularity_code: Any,
+) -> Tuple[str, str]:
+    """
+    Classify singularity rows for RB / beacon test-sheet generation.
+
+    Returns:
+        (element_type, description)
+    """
+    text = normalise_spaces(singularity_name).upper()
+    code = safe_text(singularity_code).upper()
+
+    if "SUB SECTION END CHAINED" in text:
+        return "EXTREMCHAINEE", "Sub Section End"
+
+    if "SUB SECTION END" in text:
+        return "EXTREMSIMPLE", "Sub Section End"
+
+    if "SUB SECTION:" in text:
+        return "ENTETESEG", "Sub Section Beginning"
+
+    if "MOVING TRAIN INITIALISATION" in text:
+        return "BALISE", "MTIB"
+
+    if "MOVING TRAIN INITIALIZATION" in text:
+        return "BALISE", "MTIB"
+
+    if "STATIONARY TRAIN INITIALISATION" in text:
+        return "BALISE", "STIB"
+
+    if "STATIONARY TRAIN INITIALIZATION" in text:
+        return "BALISE", "STIB"
+
+    if "RELOCALISATION CODE 2" in text:
+        return "BALISE", "RB2"
+
+    if "RELOCALIZATION CODE 2" in text:
+        return "BALISE", "RB2"
+
+    if "RELOCALISATION CODE 1" in text:
+        return "BALISE", "RB1"
+
+    if "RELOCALIZATION CODE 1" in text:
+        return "BALISE", "RB1"
+
+    if "RETURN CHANNEL" in text:
+        return "RETURN_CHANNEL", "Return Channel"
+
+    if "STATION CHARACTERISTICS" in text:
+        return "STATION", "Station Stopping Point"
+
+    if "ASSOCIATED VARIANT" in text:
+        return "ARRETSUB", ""
+
+    if code in {"11", "12", "13"}:
+        return "ARRETSUB", ""
+
+    return "", ""
+
+def rb_acceptance_criteria(
+    element: str,
+    description: str,
+) -> Tuple[str, str, str]:
+    """
+    Generic procedure rules only.
+
+    These are procedure-level rules and do not contain fixed station-specific
+    values. Exact approved criteria should remain subject to procedure review.
+    """
+    if element == "ENTETESEG":
+        return "NA", "NA", ""
+
+    if element in {"EXTREMSIMPLE", "EXTREMCHAINEE"}:
+        return "NA", "NA", ""
+
+    if description == "MTIB":
+        return (
+            "0 m <= Realignment <= 1 m",
+            "",
+            "Record code of 1st beacon; Record code of 2nd beacon; "
+            "Record wheel calibration",
+        )
+
+    if description == "STIB":
+        return (
+            "0 m <= Realignment <= 1 m",
+            "",
+            "Record code of 1st beacon; Record code of 2nd beacon; "
+            "Record wheel calibration",
+        )
+
+    if description == "RB1":
+        return (
+            "0 m <= Realignment <= 1.5 m",
+            "C475",
+            "",
+        )
+
+    if description == "RB2":
+        return (
+            "0 m <= Realignment <= 1.5 m",
+            "5D13",
+            "",
+        )
+
+    if element == "ARRETSUB":
+        return (
+            "-1 m <= (Loc max + Dm) - D <= 2 m",
+            "",
+            "",
+        )
+
+    if element == "STATION":
+        return (
+            "Verify approved SSP stopping tolerance",
+            "",
+            "",
+        )
+
+    return "", "", ""
+
+def extract_rb_test_points(
+    singularities: pd.DataFrame,
+) -> pd.DataFrame:
+    """
+    Create RB-test-sheet rows from extracted singularity schedules.
+
+    No station or sub-section is hard-coded. Every row is generated from
+    the uploaded singularity source data.
+    """
+    records: List[Dict[str, Any]] = []
+
+    if singularities.empty:
+        return pd.DataFrame(columns=RB_TEST_COLUMNS)
+
+    for _, row in singularities.iterrows():
+        element, description = classify_rb_element(
+            row.get("singularity_name"),
+            row.get("singularity_code"),
+        )
+
+        if not element:
+            continue
+
+        if element == "ARRETSUB" and not description:
+            description = extract_associated_variant(
+                row.get("singularity_name", "")
+            )
+
+            if not description:
+                description = extract_associated_variant(
+                    row.get("source_evidence", "")
+                )
+
+        acceptance_criteria, beacon_code, remarks = rb_acceptance_criteria(
+            element=element,
+            description=description,
+        )
+
+        records.append(
+            {
+                "pdf_page": row.get("pdf_page"),
+                "subsection": safe_text(row.get("subsection")),
+                "element": element,
+                "description": description,
+                "absolute_chainage_m": row.get("absolute_abscissa_m"),
+                "local_abscissa_m": row.get(
+                    "calculated_local_abscissa_m"
+                ),
+                "acceptance_criteria": acceptance_criteria,
+                "beacon_code_reference": beacon_code,
+                "remarks": remarks,
+                "source_evidence": row.get("source_evidence", ""),
+            }
+        )
+
+    if not records:
+        return pd.DataFrame(columns=RB_TEST_COLUMNS)
+
+    dataframe = pd.DataFrame(records)
+
+    return dataframe.sort_values(
+        by=[
+            "subsection",
+            "absolute_chainage_m",
+            "pdf_page",
+        ],
+        na_position="last",
+    ).reset_index(drop=True)
+
+
+def find_missing_referenced_subsections(
+    singularities: pd.DataFrame,
+    transmission_calculations: pd.DataFrame,
+    invariant_mapping: pd.DataFrame,
+) -> List[str]:
+    """
+    Find sub-sections referenced by route / anticipation information but absent
+    from uploaded singularity schedule pages.
+
+    These need additional Appendix J / Subdivision source uploads before an
+    engineering test sheet can be automatically completed.
+    """
+    available_subsections = set()
+
+    if not singularities.empty:
+        available_subsections.update(
+            safe_text(value)
+            for value in singularities["subsection"]
+            if safe_text(value)
+        )
+
+    if not invariant_mapping.empty:
+        available_subsections.update(
+            safe_text(value)
+            for value in invariant_mapping["subsection"]
+            if safe_text(value)
+        )
+
+    referenced_subsections = set()
+
+    if not transmission_calculations.empty:
+        for branch_column in [
+            "route_branches",
+            "anticipated_branches",
+        ]:
+            if branch_column not in transmission_calculations.columns:
+                continue
+
+            for branch_list in transmission_calculations[branch_column]:
+                for branch in safe_text(branch_list).split(","):
+                    parts = safe_text(branch).strip().split("-")
+
+                    if len(parts) == 4:
+                        referenced_subsections.add(
+                            "-".join(parts[:3])
+                        )
+
+    return sorted(
+        referenced_subsections - available_subsections,
+        key=subsection_sort_key,
+    )
+
+def find_invariant_mapping(
+    invariant_mapping: pd.DataFrame,
+    subsection: str,
+) -> Optional[pd.Series]:
+    """
+    Return a preferred mapping row for a sub-section.
+
+    Where multiple mappings exist, the first source row is retained and the
+    final record remains subject to engineering review.
+    """
+    if invariant_mapping.empty or not subsection:
+        return None
+
+    matches = invariant_mapping[
+        invariant_mapping["subsection"].eq(subsection)
+    ].copy()
+
+    if matches.empty:
+        return None
+
+    matches = matches.sort_values(
+        by=[
+            "pdf_page",
+            "variant_number_decimal",
+        ],
+        na_position="last",
+    )
+
+    return matches.iloc[0]
 
 # =============================================================================
 # MARKER-PDF EXTRACTION BACKEND
@@ -2995,6 +3343,222 @@ def extract_transmission_calculation_table(
 
     return dataframe[TRANSMISSION_CALCULATION_COLUMNS]
 
+
+def is_invariant_mapping_page(page_text: str) -> bool:
+    """
+    Identify invariant emission / reception pages containing a mapping such as:
+
+        580 2440 09-01-0 8 7
+        581 2450 09-01-1 8
+        582 2460 09-01-2 8
+    """
+    compact = compact_ocr_text(page_text)
+
+    return (
+        "INVARIANTS" in compact
+        and (
+            "SUBSECTION" in compact
+            or "SUBDIVISION" in compact
+        )
+        and (
+            "HEXADEC" in compact
+            or "DECIMAL" in compact
+        )
+    )
+
+
+def normalise_hexadecimal(value: Any) -> str:
+    """
+    Return a clean uppercase hexadecimal identifier.
+
+    Examples:
+        2440 -> 2440
+        24C0 -> 24C0
+        39D3 -> 39D3
+        25C0 -> 25C0
+    """
+    text = safe_text(value).upper()
+    text = re.sub(r"[^0-9A-F]", "", text)
+
+    if not text:
+        return ""
+
+    if not re.fullmatch(r"[0-9A-F]{3,6}", text):
+        return ""
+
+    return text
+
+
+def extract_invariant_mapping_table(
+    pages: List[str],
+) -> pd.DataFrame:
+    """
+    Extract sub-section / decimal / hexadecimal mapping from invariant pages.
+
+    Example source format:
+        580 2440 09-01-0 8 7
+        581 2450 09-01-1 8
+        582 2460 09-01-2 8
+
+    This mapping is used to populate:
+    - participating_branch
+    - participating_variant_number
+    - participating_variant_hex
+    - anticipated_branch
+    - anticipated_variant_number
+    - anticipated_variant_hex
+
+    It does not assume any fixed station or sector.
+    """
+    records: List[Dict[str, Any]] = []
+
+    for page_number, page_text in enumerate(pages, start=1):
+        if not is_invariant_mapping_page(page_text):
+            continue
+
+        page_upper = page_text.upper()
+
+        loop_match = re.search(
+            r"\bLOOP\s+([A-Z0-9]+)",
+            page_upper,
+            flags=re.IGNORECASE,
+        )
+
+        loop_reference = (
+            safe_text(loop_match.group(1))
+            if loop_match
+            else ""
+        )
+
+        direction = ""
+
+        if re.search(r"\bNORMAL\s+UP\b", page_upper):
+            direction = "Up"
+        elif re.search(r"\bNORMAL\s+DOWN\b", page_upper):
+            direction = "Down"
+        elif re.search(r"\bBIDIRECTIONAL\s+CONDITION\s*:\s*UP\b", page_upper):
+            direction = "Up"
+        elif re.search(r"\bBIDIRECTIONAL\s+CONDITION\s*:\s*(?:DN|DOWN)\b", page_upper):
+            direction = "Down"
+
+        lines = [
+            normalise_spaces(line)
+            for line in page_text.splitlines()
+            if normalise_spaces(line)
+        ]
+
+        for line in lines:
+            subsection_match = re.search(
+                r"\b(?P<sector>\d{1,2})\s*[-–]\s*"
+                r"(?P<section>\d{1,2})\s*[-–]\s*"
+                r"(?P<subsection>\d{1,2})\b",
+                line,
+            )
+
+            if not subsection_match:
+                continue
+
+            subsection = normalise_subsection_parts(
+                subsection_match.group("sector"),
+                subsection_match.group("section"),
+                subsection_match.group("subsection"),
+            )
+
+            before_subsection = line[:subsection_match.start()]
+
+            # Typical source pattern:
+            # 580 2440 09-01-0 8 7
+            before_tokens = re.findall(
+                r"\b[0-9A-F]{3,6}\b",
+                before_subsection.upper(),
+            )
+
+            if len(before_tokens) < 2:
+                continue
+
+            decimal_candidate = before_tokens[-2]
+            hex_candidate = before_tokens[-1]
+
+            # Decimal must contain only digits.
+            if not decimal_candidate.isdigit():
+                continue
+
+            hexadecimal = normalise_hexadecimal(hex_candidate)
+
+            if not hexadecimal:
+                continue
+
+            after_subsection = line[subsection_match.end():]
+
+            after_numbers = re.findall(
+                r"\b\d+(?:[.,]\d+)?\b",
+                after_subsection,
+            )
+
+            element_count = ""
+            tsr_nr_count = ""
+            branch_length_m: Optional[float] = None
+
+            if after_numbers:
+                element_count = after_numbers[0]
+
+            if len(after_numbers) >= 2:
+                tsr_nr_count = after_numbers[1]
+
+            distance_match = re.search(
+                r"(-?\d[\d,]*(?:\.\d+)?)\s*m\b",
+                after_subsection,
+                flags=re.IGNORECASE,
+            )
+
+            if distance_match:
+                branch_length_m = to_float(distance_match.group(1))
+
+            records.append(
+                {
+                    "pdf_page": page_number,
+                    "loop_reference": loop_reference,
+                    "direction": direction,
+                    "sector": subsection.split("-")[0],
+                    "section": subsection.split("-")[1],
+                    "subsection": subsection,
+                    "variant_number_decimal": decimal_candidate,
+                    "variant_number_hex": hexadecimal,
+                    "element_count": element_count,
+                    "tsr_nr_count": tsr_nr_count,
+                    "branch_length_m": branch_length_m,
+                    "source_evidence": line[:MAX_EVIDENCE_LENGTH],
+                }
+            )
+
+    if not records:
+        return pd.DataFrame(columns=INVARIANT_MAPPING_COLUMNS)
+
+    dataframe = pd.DataFrame(records)
+
+    dataframe = dataframe.drop_duplicates(
+        subset=[
+            "subsection",
+            "variant_number_decimal",
+            "variant_number_hex",
+            "loop_reference",
+            "direction",
+        ]
+    )
+
+    dataframe = dataframe.sort_values(
+        by=[
+            "sector",
+            "section",
+            "subsection",
+            "pdf_page",
+        ],
+        na_position="last",
+    ).reset_index(drop=True)
+
+    return dataframe[INVARIANT_MAPPING_COLUMNS]
+
+
 # =============================================================================
 # REGISTER ENRICHMENT FROM TRANSMISSION / ANTICIPATION TABLES
 # =============================================================================
@@ -3260,6 +3824,7 @@ def enrich_register_execution_plan(
     singularities: pd.DataFrame,
     variant_composition: pd.DataFrame,
     transmission_calculations: pd.DataFrame,
+    invariant_mapping: pd.DataFrame,
 ) -> pd.DataFrame:
     """
     Populate automatic draft Participate / Anticipate planning fields.
@@ -3286,6 +3851,27 @@ def enrich_register_execution_plan(
         # PARTICIPATE: directly supported by source singularity schedule.
         # -------------------------------------------------------------
         output.at[index, "participating_subsections"] = subsection
+
+        participating_mapping = find_invariant_mapping(
+            invariant_mapping=invariant_mapping,
+            subsection=subsection,
+        )
+
+        if participating_mapping is not None:
+            output.at[index, "participating_variant_number"] = safe_text(
+                participating_mapping.get("variant_number_decimal")
+            )
+
+            output.at[index, "participating_variant_hex"] = safe_text(
+                participating_mapping.get("variant_number_hex")
+            )
+
+            # Branch field should use hexadecimal branch/loop reference if that is
+            # the approved convention used by the project test-sheet format.
+            output.at[index, "participating_branch"] = safe_text(
+                participating_mapping.get("variant_number_hex")
+            )
+
         output.at[index, "participating_variant"] = associated_variant
         participating_abscissa = to_float(row.get("abscissa_m"))
 
@@ -3391,9 +3977,6 @@ def enrich_register_execution_plan(
             participating_branches
         )
 
-        output.at[index, "participating_branch"] = ", ".join(
-            participating_branches
-        )
         # Use the primary participating branch in the main test-sheet location header.
         if participating_branches:
             output.at[index, "branch"] = participating_branches[0]
@@ -3440,6 +4023,24 @@ def enrich_register_execution_plan(
                     primary_anticipated_subsection,
                 )
             )
+
+            anticipated_mapping = find_invariant_mapping(
+                invariant_mapping=invariant_mapping,
+                subsection=primary_anticipated_subsection,
+            )
+
+            if anticipated_mapping is not None:
+                output.at[index, "anticipated_variant_number"] = safe_text(
+                    anticipated_mapping.get(
+                        "variant_number_decimal"
+                    )
+                )
+
+                output.at[index, "anticipated_variant_hex"] = safe_text(
+                    anticipated_mapping.get(
+                        "variant_number_hex"
+                    )
+                )
 
             anticipated_variant_rows = variant_composition[
                 variant_composition["subsection"].eq(
@@ -3601,6 +4202,15 @@ def extract_test_register_from_pdf(
                         "trackside_version": "",
                         "atp_version": "",
                         "ato_version": "",
+
+                        "test_identification_source": (
+                            "Generic singularity / keyword inference"
+                        ),
+                        "selected_for_generation": False,
+
+                        "data_completeness_status": "Not assessed",
+                        "missing_source_documents": "",
+                        "generation_eligibility": "Draft only",
 
                         "participating_variant": "",
                         "anticipated_variant": "",
@@ -3809,6 +4419,25 @@ def initialise_test_sheet_state() -> None:
             columns=TRANSMISSION_CALCULATION_COLUMNS
         ),
 
+        "test_sheet_invariant_mapping": pd.DataFrame(
+            columns=INVARIANT_MAPPING_COLUMNS
+        ),
+
+        "test_sheet_rb_test_points": pd.DataFrame(
+            columns=RB_TEST_COLUMNS
+        ),
+
+        "test_sheet_missing_subsections": [],
+
+        "test_sheet_uploaded_document_summary": pd.DataFrame(
+            columns=[
+                "source_document",
+                "source_document_hash",
+                "pdf_page_count",
+                "extracted_page_count",
+            ]
+        ),
+
         "test_sheet_organised_source_log": "",
     }
 
@@ -3943,43 +4572,73 @@ def render_test_sheet_generator_app() -> None:
         "sheet_prefix": sheet_prefix or PROCEDURE_REFERENCE_DEFAULT,
     }
 
-    st.markdown("## 1. Upload Subdivision PDF")
+    st.markdown("## 1. Upload Source Documents")
 
-    uploaded_pdf = st.file_uploader(
-        "Upload Appendix J / SACEM Subdivision PDF",
-        type=["pdf"],
-        accept_multiple_files=False,
-        key="test_sheet_subdivision_pdf",
+    st.caption(
+        "Upload all available source documents. The application can combine "
+        "Appendix J / Subdivision schedules, Variant Composition, Invariant "
+        "Mapping, Transmission / Anticipation calculations, Appendix B test "
+        "matrices and approved test-plan PDFs."
     )
 
-    if uploaded_pdf is None:
+    uploaded_pdfs = st.file_uploader(
+        "Upload Appendix J / SACEM Subdivision / Test Plan PDF document(s)",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="test_sheet_source_pdfs",
+    )
+
+    if not uploaded_pdfs:
         st.info(
-            "Upload a SACEM Subdivision PDF containing singularity schedules."
+            "Upload one or more PDFs containing Appendix J / Subdivision "
+            "schedules and, where available, the approved Appendix B test "
+            "matrix / test plan."
         )
         return
 
-    pdf_bytes = uploaded_pdf.getvalue()
-    pdf_size_mb = len(pdf_bytes) / (1024 * 1024)
+    uploaded_document_data: List[Dict[str, Any]] = []
+    combined_hash_input = bytearray()
 
-    if pdf_size_mb > MAX_PDF_SIZE_MB:
-        st.error(
-            f"PDF size is {pdf_size_mb:.1f} MB. "
-            f"Maximum supported size is {MAX_PDF_SIZE_MB} MB."
+    for uploaded_pdf in uploaded_pdfs:
+        pdf_bytes = uploaded_pdf.getvalue()
+        pdf_size_mb = len(pdf_bytes) / (1024 * 1024)
+
+        if pdf_size_mb > MAX_PDF_SIZE_MB:
+            st.error(
+                f"'{uploaded_pdf.name}' is {pdf_size_mb:.1f} MB. "
+                f"Maximum supported size per PDF is {MAX_PDF_SIZE_MB} MB."
+            )
+            return
+
+        document_hash = get_file_hash(pdf_bytes)
+
+        uploaded_document_data.append(
+            {
+                "document_name": uploaded_pdf.name,
+                "pdf_bytes": pdf_bytes,
+                "document_hash": document_hash,
+                "pdf_size_mb": pdf_size_mb,
+            }
         )
-        return
 
-    current_pdf_hash = get_file_hash(pdf_bytes)
+        combined_hash_input.extend(document_hash.encode("utf-8"))
 
-    # Reset extraction output if the user uploads a different PDF.
+    # One hash for the complete uploaded document set.
+    current_pdf_hash = get_file_hash(bytes(combined_hash_input))
+
+    # Reset all results when the uploaded document set changes.
     if current_pdf_hash != st.session_state["test_sheet_pdf_hash"]:
         st.session_state["test_sheet_pdf_hash"] = current_pdf_hash
 
         st.session_state["test_sheet_register"] = pd.DataFrame(
             columns=REGISTER_COLUMNS
         )
+
         st.session_state["test_sheet_page_count"] = 0
         st.session_state["test_sheet_export_zip"] = None
         st.session_state["test_sheet_pdf_text_log"] = ""
+        st.session_state["test_sheet_organised_source_log"] = ""
+
         st.session_state["test_sheet_singularities"] = pd.DataFrame(
             columns=SINGULARITY_COLUMNS
         )
@@ -3988,12 +4647,29 @@ def render_test_sheet_generator_app() -> None:
             columns=VARIANT_COMPOSITION_COLUMNS
         )
 
-        st.session_state["test_sheet_organised_source_log"] = ""
-        st.session_state[
-            "test_sheet_transmission_calculations"
-        ] = pd.DataFrame(
+        st.session_state["test_sheet_transmission_calculations"] = pd.DataFrame(
             columns=TRANSMISSION_CALCULATION_COLUMNS
         )
+
+        st.session_state["test_sheet_invariant_mapping"] = pd.DataFrame(
+            columns=INVARIANT_MAPPING_COLUMNS
+        )
+
+        st.session_state["test_sheet_rb_test_points"] = pd.DataFrame(
+            columns=RB_TEST_COLUMNS
+        )
+
+        st.session_state["test_sheet_missing_subsections"] = []
+
+        st.session_state["test_sheet_uploaded_document_summary"] = pd.DataFrame(
+            columns=[
+                "source_document",
+                "source_document_hash",
+                "pdf_page_count",
+                "extracted_page_count",
+            ]
+        )
+
         st.session_state["test_sheet_pdf_extraction_summary"] = pd.DataFrame(
             columns=[
                 "pdf_page",
@@ -4024,7 +4700,61 @@ def render_test_sheet_generator_app() -> None:
             # -----------------------------------------------------------------
             # 1. Extract native PDF text or OCR text from every PDF page.
             # -----------------------------------------------------------------
-            pages, extracted_pages = extract_pdf_text_pages(pdf_bytes)
+            all_pages: List[str] = []
+            all_extracted_pages: List[Dict[str, Any]] = []
+            document_summary_records: List[Dict[str, Any]] = []
+
+            for document_data in uploaded_document_data:
+                document_name = document_data["document_name"]
+                document_hash = document_data["document_hash"]
+                document_bytes = document_data["pdf_bytes"]
+
+                progress_text.info(
+                    f"Reading '{document_name}' with Marker-PDF..."
+                )
+
+                document_pages, document_extracted_pages = (
+                    extract_pdf_text_pages(document_bytes)
+                )
+
+                document_summary_records.append(
+                    {
+                        "source_document": document_name,
+                        "source_document_hash": document_hash,
+                        "pdf_page_count": len(document_pages),
+                        "extracted_page_count": len(document_extracted_pages),
+                    }
+                )
+
+                # Add parser text from this source PDF.
+                all_pages.extend(document_pages)
+
+                # Retain document name and original page number in audit data.
+                for source_page_data in document_extracted_pages:
+                    page_record = dict(source_page_data)
+
+                    page_record["source_document"] = document_name
+                    page_record["source_document_hash"] = document_hash
+                    page_record["source_document_page"] = page_record.get(
+                        "page_number",
+                        "",
+                    )
+
+                    # Global page sequence across all uploaded PDFs.
+                    page_record["page_number"] = (
+                        len(all_extracted_pages) + 1
+                    )
+
+                    all_extracted_pages.append(page_record)
+
+            pages = all_pages
+            extracted_pages = all_extracted_pages
+
+            st.session_state["test_sheet_page_count"] = len(pages)
+
+            st.session_state["test_sheet_uploaded_document_summary"] = (
+                pd.DataFrame(document_summary_records)
+            )
 
             st.session_state["test_sheet_page_count"] = len(pages)
 
@@ -4089,6 +4819,24 @@ def render_test_sheet_generator_app() -> None:
                 "test_sheet_transmission_calculations"
             ] = transmission_calculations
 
+            progress_text.info(
+                "Extracting invariant decimal / hexadecimal branch mappings..."
+            )
+
+            invariant_mapping = extract_invariant_mapping_table(pages)
+
+            st.session_state["test_sheet_invariant_mapping"] = (
+                invariant_mapping
+            )
+
+            progress_text.info(
+                "Extracting RB / MTIB / STIB / relocalisation beacon points..."
+            )
+
+            rb_test_points = extract_rb_test_points(singularities)
+
+            st.session_state["test_sheet_rb_test_points"] = rb_test_points
+
             # -----------------------------------------------------------------
             # 4. Create readable text table / audit log.
             # -----------------------------------------------------------------
@@ -4123,7 +4871,112 @@ def render_test_sheet_generator_app() -> None:
                 singularities=singularities,
                 variant_composition=variant_composition,
                 transmission_calculations=transmission_calculations,
+                invariant_mapping=invariant_mapping,
             )
+
+            missing_subsections = find_missing_referenced_subsections(
+                singularities=singularities,
+                transmission_calculations=transmission_calculations,
+                invariant_mapping=invariant_mapping,
+            )
+
+            st.session_state["test_sheet_missing_subsections"] = (
+                missing_subsections
+            )
+
+            # Apply source-document completeness status to each draft sheet.
+            for index, register_row in register.iterrows():
+                issues: List[str] = []
+
+                participating_subsection = safe_text(
+                    register_row.get("participating_subsections")
+                )
+
+                anticipated_subsections = [
+                    safe_text(value)
+                    for value in safe_text(
+                        register_row.get("anticipated_subsections")
+                    ).split(",")
+                    if safe_text(value)
+                ]
+
+                missing_for_record = [
+                    subsection
+                    for subsection in anticipated_subsections
+                    if subsection in missing_subsections
+                ]
+
+                if missing_for_record:
+                    issues.append(
+                        "Missing Appendix J / invariant source for anticipated "
+                        "sub-section(s): "
+                        + ", ".join(missing_for_record)
+                    )
+
+                if not participating_subsection:
+                    issues.append(
+                        "Participating sub-section was not identified"
+                    )
+
+                if not safe_text(
+                    register_row.get("participating_variant_hex")
+                ):
+                    issues.append(
+                        "Participating invariant / hexadecimal branch mapping "
+                        "was not found"
+                    )
+
+                if anticipated_subsections and not safe_text(
+                    register_row.get("anticipated_variant_hex")
+                ):
+                    issues.append(
+                        "Anticipated invariant / hexadecimal branch mapping "
+                        "was not found"
+                    )
+
+                if pd.isna(register_row.get("abscissa_m")):
+                    issues.append(
+                        "Local abscissa could not be calculated"
+                    )
+
+                if (
+                    safe_text(
+                        register_row.get(
+                            "test_identification_source"
+                        )
+                    )
+                    == "Generic singularity / keyword inference"
+                ):
+                    issues.append(
+                        "Approved Appendix B / test-plan mapping has not "
+                        "yet been extracted"
+                    )
+
+                if issues:
+                    register.at[index, "data_completeness_status"] = (
+                        "Incomplete / draft source data"
+                    )
+
+                    register.at[index, "missing_source_documents"] = (
+                        "; ".join(issues)
+                    )
+
+                    register.at[index, "generation_eligibility"] = (
+                        "Draft only - engineering review and/or additional "
+                        "source document required"
+                    )
+
+                else:
+                    register.at[index, "data_completeness_status"] = (
+                        "Source data available"
+                    )
+
+                    register.at[index, "missing_source_documents"] = ""
+
+                    register.at[index, "generation_eligibility"] = (
+                        "Eligible for engineering review"
+                    )
+
             st.session_state["test_sheet_register"] = register
             st.session_state["test_sheet_export_zip"] = None
 
@@ -4198,7 +5051,25 @@ def render_test_sheet_generator_app() -> None:
         "test_sheet_transmission_calculations",
         pd.DataFrame(columns=TRANSMISSION_CALCULATION_COLUMNS),
     )
+    invariant_mapping = st.session_state.get(
+        "test_sheet_invariant_mapping",
+        pd.DataFrame(columns=INVARIANT_MAPPING_COLUMNS),
+    )
 
+    rb_test_points = st.session_state.get(
+        "test_sheet_rb_test_points",
+        pd.DataFrame(columns=RB_TEST_COLUMNS),
+    )
+
+    missing_subsections = st.session_state.get(
+        "test_sheet_missing_subsections",
+        [],
+    )
+
+    uploaded_document_summary = st.session_state.get(
+        "test_sheet_uploaded_document_summary",
+        pd.DataFrame(),
+    )
     organised_source_log = st.session_state.get(
         "test_sheet_organised_source_log",
         "",
@@ -4207,6 +5078,15 @@ def render_test_sheet_generator_app() -> None:
     if pdf_text_log:
         st.divider()
         st.markdown("### Extracted Marker-PDF Text Log")
+
+        if not uploaded_document_summary.empty:
+            st.markdown("#### Uploaded Source Documents")
+
+            st.dataframe(
+                uploaded_document_summary,
+                use_container_width=True,
+                hide_index=True,
+            )
 
         st.caption(
             "This section shows the complete text extracted from the uploaded "
@@ -4225,11 +5105,13 @@ def render_test_sheet_generator_app() -> None:
 
         st.markdown("### Organised Source Tables")
 
-        tab_1, tab_2, tab_3, tab_4 = st.tabs(
+        tab_1, tab_2, tab_3, tab_4, tab_5, tab_6 = st.tabs(
             [
                 "Singularities",
                 "Variant Composition",
                 "Transmission / Anticipation",
+                "Invariant / Branch Mapping",
+                "RB / Beacon Test Points",
                 "Organised TXT Log",
             ]
         )
@@ -4304,6 +5186,61 @@ def render_test_sheet_generator_app() -> None:
             )
 
         with tab_4:
+            st.caption(
+                "Invariant / loop mapping extracted from uploaded source pages. "
+                "This maps sub-sections to decimal and hexadecimal identifiers."
+            )
+
+            st.dataframe(
+                invariant_mapping,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.download_button(
+                "Download Invariant / Branch Mapping CSV",
+                data=invariant_mapping.to_csv(
+                    index=False
+                ).encode("utf-8"),
+                file_name=clean_filename(
+                    f"{project_info['sheet_prefix']}_"
+                    f"Invariant_Branch_Mapping.csv"
+                ),
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        with tab_5:
+            st.caption(
+                "RB, MTIB, STIB and relocalisation-beacon points extracted "
+                "from the uploaded singularity schedules."
+            )
+
+            st.warning(
+                "RB / beacon points are draft extraction results and require "
+                "engineering verification before test-sheet issue."
+            )
+
+            st.dataframe(
+                rb_test_points,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.download_button(
+                "Download RB / Beacon Test Points CSV",
+                data=rb_test_points.to_csv(
+                    index=False
+                ).encode("utf-8"),
+                file_name=clean_filename(
+                    f"{project_info['sheet_prefix']}_"
+                    f"RB_Beacon_Test_Points.csv"
+                ),
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        with tab_6:
             st.text_area(
                 "Organised source extraction log",
                 value=organised_source_log,
@@ -4346,6 +5283,37 @@ def render_test_sheet_generator_app() -> None:
 
         st.divider()
 
+    if missing_subsections:
+        st.warning(
+            "Additional source documents are required. Route / anticipation "
+            "data references sub-sections for which no matching singularity "
+            "schedule or invariant mapping was found in the uploaded PDFs."
+        )
+
+        missing_document_dataframe = pd.DataFrame(
+            {
+                "referenced_subsection": missing_subsections,
+                "required_upload": [
+                    (
+                        "Please upload the Appendix J / SACEM Subdivision "
+                        "schedule, invariant mapping and approved test-plan "
+                        "pages for this sub-section."
+                    )
+                    for _ in missing_subsections
+                ],
+                "status": [
+                    "Additional source document required"
+                    for _ in missing_subsections
+                ],
+            }
+        )
+
+        st.dataframe(
+            missing_document_dataframe,
+            use_container_width=True,
+            hide_index=True,
+        )
+
     # -------------------------------------------------------------------------
     # TEST REGISTER
     # -------------------------------------------------------------------------
@@ -4365,6 +5333,68 @@ def render_test_sheet_generator_app() -> None:
     metric_2.metric("PDF Pages", st.session_state["test_sheet_page_count"])
     metric_3.metric("Test Types Detected", register["test_code"].nunique())
 
+    st.markdown("### Detected Draft Test-Sheet Candidates")
+
+    candidate_summary = (
+        register.groupby(
+            ["test_code", "test_id", "test_name"],
+            dropna=False,
+        )
+        .size()
+        .reset_index(name="candidate_count")
+        .sort_values(
+            by=["test_code", "test_name"],
+            na_position="last",
+        )
+    )
+
+    st.dataframe(
+        candidate_summary,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.caption(
+        "These are draft candidates detected from the uploaded source data. "
+        "Select only the applicable test sheets after engineering review."
+    )
+    candidate_display_columns = [
+        "selected_for_generation",
+        "test_code",
+        "test_id",
+        "test_name",
+        "subsection",
+        "branch",
+        "direction",
+        "event_name",
+        "track_circuit",
+        "associated_variant",
+        "absolute_abscissa_m",
+        "abscissa_m",
+        "participating_variant_hex",
+        "anticipated_variant_hex",
+        "data_completeness_status",
+        "generation_eligibility",
+        "source_page",
+        "row_number",
+    ]
+
+    candidate_display_columns = [
+        column
+        for column in candidate_display_columns
+        if column in register.columns
+    ]
+
+    with st.expander(
+        "Show All Detected Test-Sheet Candidates",
+        expanded=True,
+    ):
+        st.dataframe(
+            register[candidate_display_columns],
+            use_container_width=True,
+            hide_index=True,
+        )
+
     st.markdown("## 2. Review and Approve Test Register")
 
     reviewed_register = st.data_editor(
@@ -4374,6 +5404,35 @@ def render_test_sheet_generator_app() -> None:
         num_rows="dynamic",
         key="test_sheet_register_editor",
         column_config={
+            "selected_for_generation": st.column_config.CheckboxColumn(
+                "Select for Generation",
+                help=(
+                    "Select this candidate after engineering review. "
+                    "Only selected and approved records are included in "
+                    "DOCX/TXT export."
+                ),
+                default=False,
+            ),
+
+            "test_identification_source": st.column_config.TextColumn(
+                "Test Identification Source",
+                width="large",
+            ),
+
+            "data_completeness_status": st.column_config.TextColumn(
+                "Source Completeness",
+                width="large",
+            ),
+
+            "missing_source_documents": st.column_config.TextColumn(
+                "Missing Source Documents",
+                width="large",
+            ),
+
+            "generation_eligibility": st.column_config.TextColumn(
+                "Generation Eligibility",
+                width="large",
+            ),
             "test_code": st.column_config.SelectboxColumn(
                 "Test Code",
                 options=list(TEST_RULES.keys()),
@@ -4401,6 +5460,7 @@ def render_test_sheet_generator_app() -> None:
                     "To be reviewed",
                     "Engineering review required",
                     "Approved for generation",
+                    "Engineering override approved",
                     "Not applicable",
                 ],
             ),
@@ -4559,10 +5619,35 @@ def render_test_sheet_generator_app() -> None:
     )
 
     approved_register = reviewed_register[
-        reviewed_register["review_status"]
-        .eq("Approved for generation")
+        reviewed_register["selected_for_generation"].fillna(False)
+        & reviewed_register["review_status"].isin(
+            [
+                "Approved for generation",
+                "Engineering override approved",
+            ]
+        )
         & reviewed_register["test_code"].isin(TEST_RULES.keys())
     ].copy()
+
+    selected_count = int(
+        reviewed_register["selected_for_generation"]
+        .fillna(False)
+        .sum()
+    )
+
+    approved_count = len(approved_register)
+
+    selection_column_1, selection_column_2 = st.columns(2)
+
+    selection_column_1.metric(
+        "Selected Test Sheets",
+        selected_count,
+    )
+
+    selection_column_2.metric(
+        "Selected and Approved for Generation",
+        approved_count,
+    )
 
     st.markdown("## 3. Download Register, Text Logs and Test Sheets")
 
