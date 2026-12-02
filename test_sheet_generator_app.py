@@ -3832,52 +3832,60 @@ def set_register_float_value(
     value: Optional[float],
 ) -> pd.DataFrame:
     """
-    Safely write a numeric value to a register column.
+    Safely set one numeric register value without assigning a float directly
+    into a potentially Arrow-string-backed DataFrame column.
 
-    Streamlit and Pandas can occasionally retain Arrow/string-backed columns
-    after dataframe copies. This function guarantees that the target column is
-    a normal float64 column before assigning a numeric engineering value.
+    The complete column is rebuilt as ordinary NumPy float64 before it is
+    inserted back into the DataFrame.
     """
-    if column not in dataframe.columns:
-        dataframe[column] = pd.Series(
-            [float("nan")] * len(dataframe),
-            index=dataframe.index,
-            dtype="float64",
+    output = dataframe.copy()
+
+    # Preserve the original column position where possible.
+    if column in output.columns:
+        position = output.columns.get_loc(column)
+        source_values = output[column].tolist()
+    else:
+        position = len(output.columns)
+        source_values = [None] * len(output)
+
+    # Build a standalone ordinary float64 Series.
+    numeric_values: List[float] = []
+
+    for source_value in source_values:
+        numeric_value = to_float(source_value)
+
+        numeric_values.append(
+            float(numeric_value)
+            if numeric_value is not None
+            else float("nan")
         )
 
-    if not pd.api.types.is_numeric_dtype(dataframe[column]):
-        converted_values: List[float] = []
+    numeric_series = pd.Series(
+        numeric_values,
+        index=output.index,
+        dtype="float64",
+        name=column,
+    )
 
-        for existing_value in dataframe[column].tolist():
-            numeric_value = to_float(existing_value)
-
-            converted_values.append(
-                float(numeric_value)
-                if numeric_value is not None
-                else float("nan")
-            )
-
-        position = dataframe.columns.get_loc(column)
-
-        dataframe = dataframe.drop(columns=[column])
-
-        dataframe.insert(
-            position,
-            column,
-            pd.Series(
-                converted_values,
-                index=dataframe.index,
-                dtype="float64",
-            ),
-        )
-
-    dataframe.at[index, column] = (
+    # Update the standalone Series, NOT the DataFrame Arrow column.
+    numeric_series.loc[index] = (
         float(value)
         if value is not None
         else float("nan")
     )
 
-    return dataframe
+    # Completely remove any existing Arrow/string column.
+    if column in output.columns:
+        output = output.drop(columns=[column])
+
+    # Insert a known float64 replacement in the original position.
+    output.insert(
+        loc=position,
+        column=column,
+        value=numeric_series,
+    )
+
+    return output
 
 
 def enrich_register_execution_plan(
@@ -4929,6 +4937,9 @@ def render_test_sheet_generator_app() -> None:
                 register=register,
                 transmission_calculations=transmission_calculations,
             )
+
+            register = ensure_register_numeric_columns(register)
+
             register = enrich_register_execution_plan(
                 register=register,
                 singularities=singularities,
@@ -5652,6 +5663,11 @@ def render_test_sheet_generator_app() -> None:
     )
 
     reviewed_register = apply_test_details(reviewed_register)
+
+    reviewed_register = ensure_register_numeric_columns(
+        reviewed_register
+    )
+
     st.session_state["test_sheet_register"] = reviewed_register
 
     st.markdown("### Abscissa Calculation and OCR Audit Log")
