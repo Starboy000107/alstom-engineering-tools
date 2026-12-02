@@ -136,8 +136,8 @@ TEST_RULES: Dict[str, Dict[str, Any]] = {
         "short_name": "Complex Stopping Point",
         "patterns": [
             r"COMPLEX\s+STOPPING\s+POINT",
-            r"SIGNAL.*OVERLAP",
-            r"\bPEP\b.*\bPSD\b",
+            r"\bCOMPLEX\b.*\bSTOPPING\b.*\bPOINT\b",
+            r"\bSIGNAL\b.*\bWITH\b.*\bOVERLAP\b",
         ],
         "checks": [
             ("Signal Red / Overlap Occupied", "Variants restrictive", "Y / N"),
@@ -912,6 +912,13 @@ def get_marker_converter() -> Any:
 
     config: Dict[str, Any] = {
         "paginate_output": True,
+
+        # Force OCR for scanned/image-heavy engineering schedule pages.
+        "force_ocr": True,
+
+        # Avoid returning the full-page raster as only an image reference
+        # where OCR text can be produced instead.
+        "disable_image_extraction": True,
     }
 
     if MARKER_DEVICE:
@@ -3818,6 +3825,60 @@ def ensure_register_numeric_columns(
 
     return output
 
+def set_register_float_value(
+    dataframe: pd.DataFrame,
+    index: Any,
+    column: str,
+    value: Optional[float],
+) -> pd.DataFrame:
+    """
+    Safely write a numeric value to a register column.
+
+    Streamlit and Pandas can occasionally retain Arrow/string-backed columns
+    after dataframe copies. This function guarantees that the target column is
+    a normal float64 column before assigning a numeric engineering value.
+    """
+    if column not in dataframe.columns:
+        dataframe[column] = pd.Series(
+            [float("nan")] * len(dataframe),
+            index=dataframe.index,
+            dtype="float64",
+        )
+
+    if not pd.api.types.is_numeric_dtype(dataframe[column]):
+        converted_values: List[float] = []
+
+        for existing_value in dataframe[column].tolist():
+            numeric_value = to_float(existing_value)
+
+            converted_values.append(
+                float(numeric_value)
+                if numeric_value is not None
+                else float("nan")
+            )
+
+        position = dataframe.columns.get_loc(column)
+
+        dataframe = dataframe.drop(columns=[column])
+
+        dataframe.insert(
+            position,
+            column,
+            pd.Series(
+                converted_values,
+                index=dataframe.index,
+                dtype="float64",
+            ),
+        )
+
+    dataframe.at[index, column] = (
+        float(value)
+        if value is not None
+        else float("nan")
+    )
+
+    return dataframe
+
 
 def enrich_register_execution_plan(
     register: pd.DataFrame,
@@ -3875,10 +3936,11 @@ def enrich_register_execution_plan(
         output.at[index, "participating_variant"] = associated_variant
         participating_abscissa = to_float(row.get("abscissa_m"))
 
-        output.at[index, "participating_abscissa_m"] = (
-            float(participating_abscissa)
-            if participating_abscissa is not None
-            else float("nan")
+        output = set_register_float_value(
+            dataframe=output,
+            index=index,
+            column="participating_abscissa_m",
+            value=participating_abscissa,
         )
 
         output.at[index, "planning_source"] = (
@@ -4003,10 +4065,11 @@ def enrich_register_execution_plan(
                 )
             )
 
-            output.at[index, "anticipated_abscissa_m"] = (
-                float(anticipated_abscissa)
-                if anticipated_abscissa is not None
-                else float("nan")
+            output = set_register_float_value(
+                dataframe=output,
+                index=index,
+                column="anticipated_abscissa_m",
+                value=anticipated_abscissa,
             )
             
         # -------------------------------------------------------------
@@ -4076,7 +4139,7 @@ def enrich_register_execution_plan(
                 "No anticipated branch could be extracted"
             )
 
-    return output
+    return ensure_register_numeric_columns(output)
 
 # =============================================================================
 # MAIN REGISTER EXTRACTION
