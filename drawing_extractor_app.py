@@ -927,6 +927,10 @@ def render_ct_loop_review_area(
             ),
             use_container_width=True,
         )
+        st.write(
+            "Debug images:",
+            len(st.session_state.drawing_extractor_debug_images)
+        )
         debug_images = (
             st.session_state.drawing_extractor_debug_images
         )
