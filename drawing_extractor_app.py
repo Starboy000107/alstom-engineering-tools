@@ -946,7 +946,7 @@ def render_ct_loop_review_area(
                     selected_page
                 )
             )
-
+        
             if debug_image is None:
                 st.info(
                     "No debug image was generated for this page."
@@ -960,6 +960,21 @@ def render_ct_loop_review_area(
                     ),
                     use_container_width=True,
                 )
+        
+                debug_images = (
+                    st.session_state.drawing_extractor_debug_images
+                )
+        
+                if debug_images:
+                    debug_pdf = build_debug_pdf(debug_images)
+        
+                    st.download_button(
+                        label="📥 Download Detection Overlay PDF",
+                        data=debug_pdf,
+                        file_name="CT_Loop_Detection_Overlay.pdf",
+                        mime="application/pdf",
+                        key="drawing_extractor_download_overlay_pdf",
+                    )
 
     with right_column:
         st.markdown(
@@ -1063,20 +1078,7 @@ def render_ct_loop_review_area(
         ].copy()
 
     excel_bytes = excel_function(export_data)
-    debug_images = (
-        st.session_state.drawing_extractor_debug_images
-    )
-    
-    if debug_images:
-        debug_pdf = build_debug_pdf(debug_images)
-    
-        st.download_button(
-            label="Download Detection Overlay PDF",
-            data=debug_pdf,
-            file_name="CT_Loop_Detection_Overlay.pdf",
-            mime="application/pdf",
-            key="drawing_extractor_download_overlay_pdf",
-        )
+   
     st.download_button(
         label=f"Download {extraction_type} Excel checklist",
         data=excel_bytes,
@@ -1177,6 +1179,13 @@ def render_return_channel_review_area(
                     ),
                     use_container_width=True,
                 )
+            st.download_button(
+                label="📥 Download Detection Overlay PDF",
+                data=debug_pdf,
+                file_name="Return_Channel_Detection_Overlay.pdf",
+                mime="application/pdf",
+                key="return_channel_download_overlay_pdf",
+            )
 
     with right_column:
         st.markdown(
@@ -1286,16 +1295,6 @@ def render_return_channel_review_area(
         st.session_state.drawing_extractor_debug_images
     )
     
-    if debug_images:
-        debug_pdf = build_debug_pdf(debug_images)
-    
-        st.download_button(
-            label="Download Detection Overlay PDF",
-            data=debug_pdf,
-            file_name="Return_Channel_Detection_Overlay.pdf",
-            mime="application/pdf",
-            key="return_channel_download_overlay_pdf",
-        )
     st.download_button(
         label="Download Return Channel Excel checklist",
         data=excel_bytes,
