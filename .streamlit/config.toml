@@ -1,4 +1,1 @@
-[server]
-fileWatcherType = "none"
-maxUploadSize = 100
-maxMessageSize = 200
+
