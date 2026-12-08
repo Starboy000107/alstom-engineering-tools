@@ -342,6 +342,37 @@ def calculate_sha256(file_bytes: bytes) -> str:
 
     return hashlib.sha256(file_bytes).hexdigest()
 
+def build_debug_pdf(debug_images: dict) -> bytes:
+    """
+    Combine debug overlay images into a PDF.
+    """
+    import io
+    from PIL import Image
+
+    if not debug_images:
+        return b""
+
+    images = []
+
+    for page_no in sorted(debug_images.keys()):
+        img = debug_images[page_no]
+
+        if isinstance(img, bytes):
+            img = Image.open(io.BytesIO(img))
+
+        images.append(img.convert("RGB"))
+
+    pdf_buffer = io.BytesIO()
+
+    images[0].save(
+        pdf_buffer,
+        format="PDF",
+        save_all=True,
+        append_images=images[1:],
+    )
+
+    pdf_buffer.seek(0)
+    return pdf_buffer.getvalue()
 
 def render_pdf_page(
     pdf_bytes: bytes,
@@ -896,6 +927,25 @@ def render_ct_loop_review_area(
             ),
             use_container_width=True,
         )
+        debug_images = (
+            st.session_state.drawing_extractor_debug_images
+        )
+        
+        if debug_images:
+            try:
+                debug_pdf = build_debug_pdf(debug_images)
+        
+                st.download_button(
+                    label="📥 Download Detection Overlay PDF",
+                    data=debug_pdf,
+                    file_name="CT_Loop_Detection_Overlay.pdf",
+                    mime="application/pdf",
+                    key="drawing_extractor_download_overlay_pdf",
+                )
+            except Exception as error:
+                st.warning(
+                    f"Unable to generate overlay PDF: {error}"
+                )
 
         show_debug = st.checkbox(
             "Show detected terminal references",
@@ -1103,6 +1153,26 @@ def render_return_channel_review_area(
             ),
             use_container_width=True,
         )
+
+        debug_images = (
+            st.session_state.drawing_extractor_debug_images
+        )
+        
+        if debug_images:
+            try:
+                debug_pdf = build_debug_pdf(debug_images)
+        
+                st.download_button(
+                    label="📥 Download Detection Overlay PDF",
+                    data=debug_pdf,
+                    file_name="Return_Channel_Detection_Overlay.pdf",
+                    mime="application/pdf",
+                    key="return_channel_download_overlay_pdf",
+                )
+            except Exception as error:
+                st.warning(
+                    f"Unable to generate overlay PDF: {error}"
+                )
 
         show_debug = st.checkbox(
             "Show detected terminal references",
