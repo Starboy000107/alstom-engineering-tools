@@ -937,7 +937,7 @@ def render_ct_loop_review_area(
                 debug_pdf = build_debug_pdf(debug_images)
         
                 st.download_button(
-                    label="📥 Download Detection Overlay PDF",
+                    label="Download Detection Overlay PDF",
                     data=debug_pdf,
                     file_name="CT_Loop_Detection_Overlay.pdf",
                     mime="application/pdf",
@@ -1164,7 +1164,7 @@ def render_return_channel_review_area(
                 debug_pdf = build_debug_pdf(debug_images)
         
                 st.download_button(
-                    label="📥 Download Detection Overlay PDF",
+                    label="Download Detection Overlay PDF",
                     data=debug_pdf,
                     file_name="Return_Channel_Detection_Overlay.pdf",
                     mime="application/pdf",
